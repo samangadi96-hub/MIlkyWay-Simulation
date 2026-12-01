@@ -363,6 +363,9 @@ class SStarCluster:
         self._last_focus_btn: tuple[float, float, float, float] | None = None
         self._last_center_btn: tuple[float, float, float, float] | None = None
         self._last_close_btn: tuple[float, float, float, float] | None = None
+        self._mission_card_boxes: list[tuple[float, float, float, float]] = []
+        self._mission_close_box: tuple[float, float, float, float] | None = None
+        self._mission_start_box: tuple[float, float, float, float] | None = None
 
         # Precompute orbital invariants & static closed-loop GPU geometry
         self._init_orbital_arrays()
@@ -833,7 +836,7 @@ class SStarCluster:
         r3_y = leg_y + 124
         draw.line([(leg_x + 13, r3_y + 7), (leg_x + 29, r3_y + 7)], fill=(104, 126, 162, 175), width=1)
         draw.ellipse([leg_x + 19, r3_y + 5, leg_x + 23, r3_y + 9], fill=(166, 186, 214, 215))
-        draw.text((leg_x + 37, r3_y - 1), "Synthetic Model Tracers (28 Keplerian 3D; [G] orbits)", font=font_body, fill=(174, 194, 222, 238))
+        draw.text((leg_x + 37, r3_y - 1), "Synthetic Model Tracers (28 Keplerian 3D; [U] orbits)", font=font_body, fill=(174, 194, 222, 238))
 
         draw.line([(leg_x + 12, leg_y + 144), (leg_x + leg_w - 12, leg_y + 144)], fill=(86, 126, 186, 100), width=1)
         draw.text(
@@ -1681,9 +1684,10 @@ class SStarCluster:
                 "Backspace or 0            Reset simulation clock",
                 "M                         Toggle scientific galactic map",
                 "T / N / B                 Dust / nebula / post-process debug",
-                "O / Y / H / G             S-star orbits / labels / HUD / tracers",
-                "Click an S-star           Select; double-click or F to focus",
-                "C                         Center camera on Sagittarius A*",
+                "O / Y / H / U             S-star orbits / labels / HUD / tracers",
+                "G                         Open mission program (18 missions)",
+                "Click an S-star / C       Inspect-focus / center Sagittarius A*",
+                "J / K / V                 Select / play cinematic / export PNG frames",
             ]
             line_scale = min(1.0, max(0.78, panel_w / 660.0))
             line_h = 23.5 * line_scale
@@ -2077,3 +2081,91 @@ class SStarCluster:
         self.overlay_program["u_alpha"].value = 1.0 if self.show_controls else vis
 
         self.overlay_vao.render(moderngl.TRIANGLES, vertices=cur)
+
+    def render_cinematic_overlay(
+        self,
+        window_size: tuple[int, int],
+        title: str,
+        body: str,
+        elapsed: float,
+        duration: float,
+    ) -> None:
+        """Render a lightweight mission title, caption, and playback indicator."""
+        w, h = float(window_size[0]), float(window_size[1])
+        if w < 10.0 or h < 10.0:
+            return
+        buf = self._overlay_vbo_data
+        cur = 0
+        pill_uv = self._sprite_meta["pill"]["uv"]
+        panel_w = min(720.0, w - 40.0)
+        panel_h = 92.0
+        x0, y0 = 0.5 * (w - panel_w), h - panel_h - 26.0
+        x1, y1 = x0 + panel_w, y0 + panel_h
+        cur = self._append_quad(buf, cur, x0, y0, x1, y1, *pill_uv, (0.018, 0.030, 0.065, 0.90))
+        cur = self._append_text(buf, cur, x0 + 22.0, y0 + 13.0, title, "lg", (1.0, 0.84, 0.46, 1.0))
+        cur = self._append_text(buf, cur, x0 + 22.0, y0 + 43.0, body, "val", (0.87, 0.93, 1.0, 0.98))
+        track_y = y1 - 14.0
+        cur = self._append_segment_quad(buf, cur, x0 + 22.0, track_y, x1 - 22.0, track_y, 3.0, (0.22, 0.34, 0.52, 0.9))
+        progress_x = x0 + 22.0 + (x1 - x0 - 44.0) * max(0.0, min(1.0, elapsed / max(duration, 0.001)))
+        cur = self._append_segment_quad(buf, cur, x0 + 22.0, track_y, progress_x, track_y, 3.0, (0.95, 0.70, 0.26, 1.0))
+        cur = self._append_text(buf, cur, x1 - 22.0, y0 + 13.0, f"{elapsed:04.1f} / {duration:04.1f} s   [K] EXIT", "sm", (0.70, 0.84, 1.0, 0.95), align="right")
+        self.overlay_vbo.orphan(self._overlay_vbo_data.nbytes)
+        self.overlay_vbo.write(buf[:cur].tobytes())
+        self.ctx.disable(moderngl.DEPTH_TEST)
+        self.ctx.depth_mask = False
+        self.ctx.enable(moderngl.BLEND)
+        self.ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA)
+        self.atlas_tex.use(location=0)
+        self.overlay_program["u_tex"].value = 0
+        self.overlay_program["u_viewport"].value = (w, h)
+        self.overlay_program["u_alpha"].value = 1.0
+        self.overlay_vao.render(moderngl.TRIANGLES, vertices=cur)
+
+    def render_mission_menu(self, window_size, missions, selected: int) -> None:
+        """Render the compact 18-card mission program using the existing HUD atlas."""
+        w, h = map(float, window_size); buf = self._overlay_vbo_data; cur = 0
+        pill = self._sprite_meta["pill"]["uv"]
+        cur = self._append_quad(buf, cur, 0, 0, w, h, *pill, (0.006, 0.014, 0.035, 0.96))
+        cur = self._append_text(buf, cur, 30, 22, "MILKY WAY EXPLORATION PROGRAM", "lg", (0.42, 0.88, 1.0, 1.0))
+        cur = self._append_text(buf, cur, 30, 49, "AVAILABLE MISSIONS  |  18", "val", (0.78, 0.88, 1.0, .95))
+        self._mission_close_box = (w-116, 20, w-28, 50)
+        cur = self._append_quad(buf, cur, *self._mission_close_box, *pill, (0.10, 0.22, 0.34, .95))
+        cur = self._append_text(buf, cur, w-72, 27, "CLOSE", "sm", (0.82, 0.94, 1.0, 1), align="center")
+        cols, rows, gap, top = 3, 6, 12., 84.
+        card_w = (w - 2*28. - gap*(cols-1)) / cols; card_h = max(62., (h-top-24.-gap*(rows-1))/rows)
+        self._mission_card_boxes = []
+        for i, mission in enumerate(missions):
+            col, row = i % cols, i // cols
+            x = 28. + col*(card_w+gap); y = top + row*(card_h+gap); box = (x,y,x+card_w,y+card_h)
+            self._mission_card_boxes.append(box)
+            active = i == selected; available = mission.status == "available"
+            bg = (0.055,0.13,0.22,.98) if active else (0.018,0.052,0.10,.95)
+            edge = (0.24,0.88,1.0,1) if active else (0.12,0.33,0.52,.9)
+            cur = self._append_quad(buf, cur, *box, *pill, bg)
+            cur = self._append_segment_quad(buf, cur, x, y, x+card_w, y, 2.0 if active else 1., edge)
+            cur = self._append_text(buf, cur, x+11, y+8, f"MISSION {mission.number:02d}", "sm", (0.36,0.80,1.,1))
+            cur = self._append_text(buf, cur, x+11, y+27, mission.title[:34], "val", (0.94,0.97,1.,1), scale=.82)
+            status = "START: ENTER" if available else mission.status.upper()
+            cur = self._append_text(buf, cur, x+11, y+card_h-18, f"{mission.duration}s  {mission.difficulty}  {status}", "sm", (0.50,0.85,1.,.96), scale=.82)
+        chosen = missions[selected]
+        detail = f"SELECTED: {chosen.title} — {chosen.description}"
+        cur = self._append_text(buf, cur, 30, h-20, detail[:118], "sm", (0.80,0.92,1.,1), scale=.9)
+        self._mission_start_box = (w-226, h-48, w-28, h-14)
+        enabled = chosen.status == "available"
+        start_col = (0.05,0.36,0.50,.98) if enabled else (0.10,0.12,0.16,.98)
+        start_fg = (0.80,0.96,1.,1.) if enabled else (0.42,0.48,0.54,1.)
+        cur = self._append_quad(buf, cur, *self._mission_start_box, *pill, start_col)
+        label = "START MISSION" if enabled else chosen.status.upper()
+        cur = self._append_text(buf, cur, w-127, h-41, label, "val", start_fg, scale=.88, align="center")
+        self.overlay_vbo.orphan(self._overlay_vbo_data.nbytes); self.overlay_vbo.write(buf[:cur].tobytes())
+        self.ctx.disable(moderngl.DEPTH_TEST); self.ctx.depth_mask=False; self.ctx.enable(moderngl.BLEND)
+        self.ctx.blend_func=(moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA); self.atlas_tex.use(location=0)
+        self.overlay_program["u_tex"].value=0; self.overlay_program["u_viewport"].value=(w,h); self.overlay_program["u_alpha"].value=1.0
+        self.overlay_vao.render(moderngl.TRIANGLES, vertices=cur)
+
+    def mission_menu_click(self, x: float, y: float) -> int | str | None:
+        if self._mission_close_box and self._mission_close_box[0] <= x <= self._mission_close_box[2] and self._mission_close_box[1] <= y <= self._mission_close_box[3]: return "close"
+        if self._mission_start_box and self._mission_start_box[0] <= x <= self._mission_start_box[2] and self._mission_start_box[1] <= y <= self._mission_start_box[3]: return "start"
+        for i, box in enumerate(self._mission_card_boxes):
+            if box[0] <= x <= box[2] and box[1] <= y <= box[3]: return i
+        return None

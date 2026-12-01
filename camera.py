@@ -340,3 +340,19 @@ class Camera:
         self._vel_inclination = 0.0
         self._pan_target = glm.vec3(0.0, 0.0, 0.0)
         self._focus_target = None
+
+    def save_state(self) -> dict:
+        """Return a renderer-independent camera snapshot for mission restoration."""
+        return {"inclination": self.inclination, "azimuth": self.azimuth,
+                "distance": self.distance, "target_inclination": self.target_inclination,
+                "target_azimuth": self.target_azimuth, "target_distance": self.target_distance,
+                "pan_target": tuple(self._pan_target)}
+
+    def restore_state(self, state: dict) -> None:
+        """Restore a snapshot produced by :meth:`save_state`."""
+        for name in ("inclination", "azimuth", "distance", "target_inclination", "target_azimuth", "target_distance"):
+            setattr(self, name, float(state[name]))
+        self._pan_target = glm.vec3(*state["pan_target"])
+        self._focus_target = None
+        self._vel_azimuth = self._vel_inclination = 0.0
+        self._recompute_basis()
