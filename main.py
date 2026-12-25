@@ -19,7 +19,7 @@ from galactic_map import GalacticMap
 from far_galaxy import FarGalaxy
 from ism import ISMVolumeManager
 from s_stars import SStarCluster
-from cinematic import FallTowardSgrAMission, RideWithS2Mission
+from mission_mode import MissionController
 from mission_menu import MissionMenu
 from mission_data import MISSIONS
 from simulation_clock import SimulationClock
@@ -56,10 +56,6 @@ class MilkyWaySimulation(mglw.WindowConfig):
         # ==========================================================
         self.s_star_time_scale = 2.0  # S-cluster years per real second at 1x speed
         self.clock = SimulationClock(self.s_star_time_scale)
-        self.sim_time = self.clock.sim_time
-        self.s_star_years = self.clock.s_star_years
-        self.sim_speed = self.clock.speed
-        self.sim_paused = self.clock.paused
         self.v_flat = self.galactic_disk.v_flat
         self.r_core = self.galactic_disk.r_core
         self.pattern_speed = self.galactic_disk.pattern_speed
@@ -82,14 +78,21 @@ class MilkyWaySimulation(mglw.WindowConfig):
         self._last_click_time = 0.0
         self._last_click_star = None
         self._follow_selected_star = False
-        self.cinematic_missions = [RideWithS2Mission(), FallTowardSgrAMission()]
-        self.cinematic_index = 0
-        self.cinematic = self.cinematic_missions[self.cinematic_index]
+        self.mission_menu = MissionMenu()
+        self.mission_definitions = MISSIONS
+        self.mission_ctrl = MissionController()
+        self.mission_cycle_ids = [
+            m.id for m in self.mission_definitions
+            if m.status == "available" and m.id in self.mission_ctrl.missions
+        ]
+        self.mission_cycle_index = (
+            self.mission_cycle_ids.index("s2")
+            if "s2" in self.mission_cycle_ids else 0
+        )
+        self._saved_mission_state = None
         self.cinematic_recording = False
         self.cinematic_frame = 0
         self.cinematic_export_dir = Path(__file__).parent / "cinematic_export"
-        self.mission_menu = MissionMenu()
-        self.mission_definitions = MISSIONS
         self._mission_menu_key_down = False
 
 
@@ -468,54 +471,116 @@ class MilkyWaySimulation(mglw.WindowConfig):
             if info is not None:
                 print(f"\n[Sgr A*] Camera focusing on {info['name']}")
 
-    def _toggle_ride_with_s2(self):
-        if self.cinematic.active:
-            self.cinematic.stop()
-            self.cinematic_recording = False
-            self._center_on_sgra()
-            print("\n[Cinematic] Ride with S2 ended. Free camera restored.")
+    @property
+    def sim_time(self) -> float:
+        return self.clock.sim_time
+
+    @property
+    def s_star_years(self) -> float:
+        return self.clock.s_star_years
+
+    @property
+    def sim_speed(self) -> float:
+        return self.clock.speed
+
+    @property
+    def sim_paused(self) -> bool:
+        return self.clock.paused
+
+    def _start_mission(self, mission_id: str) -> None:
+        if mission_id not in self.mission_ctrl.missions:
+            print(f"\n[Mission] Unknown mission id: {mission_id}")
             return
-        self.cinematic.start()
-        self.sim_paused = False
-        if self.cinematic.follow_s2:
+        if self.mission_ctrl.active:
+            self._stop_mission()
+
+        self._saved_mission_state = {
+            "camera": self.camera.save_state(),
+            "clock": self.clock.save_state(),
+            "follow_star": self._follow_selected_star,
+            "selected_star": self.s_stars.selected_idx,
+        }
+
+        self.mission_ctrl.start_mission(mission_id)
+        self.clock.paused = False
+
+        mission = self.mission_ctrl.mission
+        if mission.follow_s2:
             self.s_stars.select_star(0)
             self.s_stars.set_focus_active(True)
             self._follow_selected_star = True
         else:
-            self._center_on_sgra()
-        print(f"\n[Cinematic] {self.cinematic.title} started. Press K to exit.")
+            self._follow_selected_star = False
+            self.s_stars.set_focus_active(False)
+            target = self.mission_ctrl.apply_target()
+            if target is None or target == (0.0, 0.0, 0.0):
+                self.camera.return_to_center_smooth()
+            else:
+                self.camera.set_pan_target_smooth(target)
+
+        if mission_id in self.mission_cycle_ids:
+            self.mission_cycle_index = self.mission_cycle_ids.index(mission_id)
+
+        print(f"\n[Cinematic] {mission.title} started. Press K to exit.")
+
+    def _stop_mission(self, completed: bool = False) -> None:
+        active_title = self.mission_ctrl.mission.title if self.mission_ctrl.mission else "Mission"
+        self.mission_ctrl.stop_mission()
+        self.cinematic_recording = False
+
+        if self._saved_mission_state is not None:
+            state = self._saved_mission_state
+            self.camera.restore_state(state["camera"])
+            self.clock.restore_state(state["clock"])
+            self._follow_selected_star = bool(state["follow_star"])
+            self.s_stars.select_star(state["selected_star"])
+            self.s_stars.set_focus_active(self._follow_selected_star)
+            self._saved_mission_state = None
+
+        outcome = "complete" if completed else "ended"
+        print(f"\n[Cinematic] {active_title} {outcome}. Camera & clock restored.")
+
+    def _toggle_ride_with_s2(self):
+        if self.mission_ctrl.active:
+            self._stop_mission()
+            return
+        if not self.mission_cycle_ids:
+            print("\n[Cinematic] No playable missions available.")
+            return
+        mission_id = self.mission_cycle_ids[self.mission_cycle_index]
+        self._start_mission(mission_id)
 
     def _select_next_cinematic(self):
-        if self.cinematic.active:
+        if self.mission_ctrl.active:
             print("\n[Cinematic] Exit the current mission before selecting another one.")
             return
-        self.cinematic_index = (self.cinematic_index + 1) % len(self.cinematic_missions)
-        self.cinematic = self.cinematic_missions[self.cinematic_index]
-        print(f"\n[Cinematic] Selected: {self.cinematic.title}. Press K to play.")
+        if not self.mission_cycle_ids:
+            return
+        self.mission_cycle_index = (self.mission_cycle_index + 1) % len(self.mission_cycle_ids)
+        mission_id = self.mission_cycle_ids[self.mission_cycle_index]
+        mission = self.mission_ctrl.missions[mission_id]
+        print(f"\n[Cinematic] Selected: {mission.title}. Press K to play.")
 
     def _toggle_mission_menu(self):
         if self.mission_menu.open:
-            self.sim_paused = self.mission_menu.close()
+            self.clock.paused = self.mission_menu.close()
             print("\n[Missions] Returned to simulation.")
         else:
-            self.sim_paused = self.mission_menu.show(self.sim_paused)
+            self.clock.paused = self.mission_menu.show(self.clock.paused)
             selected = self.mission_definitions[self.mission_menu.selected]
-            print(f"\n[Missions] Open: {selected.title}. Use J/L to browse; K starts available cinematics.")
+            print(f"\n[Missions] Open: {selected.title}. Use J/L to browse; ENTER starts available cinematics.")
 
     def _start_menu_mission(self):
         item = self.mission_definitions[self.mission_menu.selected]
-        mission_index = {"s2": 0, "sgr_a": 1}.get(item.id)
-        if mission_index is None:
+        if item.status != "available" or item.id not in self.mission_ctrl.missions:
             print(f"\n[Missions] {item.title} is {item.status}; it cannot start until its required engine component is implemented.")
             return
-        self.mission_menu.close()
-        self.cinematic_index = mission_index
-        self.cinematic = self.cinematic_missions[mission_index]
-        self._toggle_ride_with_s2()
+        self.clock.paused = self.mission_menu.close()
+        self._start_mission(item.id)
 
     def _toggle_cinematic_recording(self):
         """Export post-overlay cinematic frames as PNGs for external MP4 encoding."""
-        if not self.cinematic.active:
+        if not self.mission_ctrl.active:
             print("\n[Cinematic] Start a mission with K before recording.")
             return
         self.cinematic_recording = not self.cinematic_recording
@@ -726,25 +791,20 @@ class MilkyWaySimulation(mglw.WindowConfig):
                 print("\n[Sgr A*] Camera centered smoothly on Sagittarius A*")
 
             elif key == self.wnd.keys.SPACE:
-                self.sim_paused = not self.sim_paused
-                self.clock.paused = self.sim_paused
-                status = "PAUSED" if self.sim_paused else "RUNNING"
-                print(f"\n[Sim] Differential Galactic Rotation: {status} (Speed: {self.sim_speed:.2f}x)")
+                self.clock.paused = not self.clock.paused
+                status = "PAUSED" if self.clock.paused else "RUNNING"
+                print(f"\n[Sim] Differential Galactic Rotation: {status} (Speed: {self.clock.speed:.2f}x)")
 
             elif key == self.wnd.keys.LEFT_BRACKET:
-                self.sim_speed = max(0.125, self.sim_speed / 2.0)
-                self.clock.speed = self.sim_speed
-                print(f"\n[Sim] Simulation Speed Multiplier: {self.sim_speed:.2f}x")
+                self.clock.speed = max(0.125, self.clock.speed / 2.0)
+                print(f"\n[Sim] Simulation Speed Multiplier: {self.clock.speed:.2f}x")
 
             elif key == self.wnd.keys.RIGHT_BRACKET:
-                self.sim_speed = min(16.0, self.sim_speed * 2.0)
-                self.clock.speed = self.sim_speed
-                print(f"\n[Sim] Simulation Speed Multiplier: {self.sim_speed:.2f}x")
+                self.clock.speed = min(16.0, self.clock.speed * 2.0)
+                print(f"\n[Sim] Simulation Speed Multiplier: {self.clock.speed:.2f}x")
 
             elif key in (self.wnd.keys.BACKSPACE, self.wnd.keys.NUMBER_0):
                 self.clock.reset()
-                self.sim_time = self.clock.sim_time
-                self.s_star_years = self.clock.s_star_years
                 self.galaxy_rotation_angle = 0.0
                 print(f"\n[Sim] Simulation Clock Reset to t=0.0s")
 
@@ -779,60 +839,61 @@ class MilkyWaySimulation(mglw.WindowConfig):
 
         bh = self.blackhole
 
-        cinematic_active = self.cinematic.active
-        if cinematic_active:
-            completed = self.cinematic.advance(frametime)
-            self.clock.set_mission_time(s_star_years=self.cinematic.sim_years)
-            azimuth, inclination, distance = self.cinematic.camera_pose()
-            self.camera.target_azimuth = azimuth
-            self.camera.target_inclination = inclination
-            self.camera.target_distance = distance
-            if self.cinematic.follow_s2:
+        mission_active = self.mission_ctrl.active
+        if mission_active:
+            self.mission_ctrl.update(frametime)
+            pose = self.mission_ctrl.apply_camera()
+            if pose is not None:
+                azimuth, inclination, distance = pose
+                self.camera.target_azimuth = azimuth
+                self.camera.target_inclination = inclination
+                self.camera.target_distance = distance
+            self.clock.set_mission_time(s_star_years=self.mission_ctrl.sim_years)
+            if self.mission_ctrl.mission.follow_s2:
                 self.s_stars.select_star(0)
+                self.s_stars.set_focus_active(True)
                 self._follow_selected_star = True
             else:
                 self._follow_selected_star = False
                 self.s_stars.set_focus_active(False)
-                self.camera.return_to_center_smooth()
-            if completed:
-                self.cinematic.stop()
-                self.cinematic_recording = False
-                print("\n[Cinematic] Ride with S2 complete. Press K to replay.")
+                target = self.mission_ctrl.apply_target()
+                if target is None or target == (0.0, 0.0, 0.0):
+                    self.camera.return_to_center_smooth()
+                else:
+                    self.camera.set_pan_target_smooth(target)
+            if self.mission_ctrl.is_finished():
+                self._stop_mission(completed=True)
 
-        if self.move_up and not cinematic_active:
+        if self.move_up and not mission_active:
             self.camera.look_up()
 
-        if self.move_down and not cinematic_active:
+        if self.move_down and not mission_active:
             self.camera.look_down()
 
-        if self.move_left and not cinematic_active:
+        if self.move_left and not mission_active:
             self.camera.rotate_left(frametime)
 
-        if self.move_right and not cinematic_active:
+        if self.move_right and not mission_active:
             self.camera.rotate_right(frametime)
 
-        if self._zoom_in and not cinematic_active:
+        if self._zoom_in and not mission_active:
             self.camera.zoom_in(frametime)
 
-        if self._zoom_out and not cinematic_active:
+        if self._zoom_out and not mission_active:
             self.camera.zoom_out(frametime)
 
-        # Single elapsed simulation clock with pause/resume and speed control
-        self.clock.paused = self.sim_paused
-        self.clock.speed = self.sim_speed
-        if not cinematic_active:
+        # Single authoritative simulation clock with pause/resume and speed control
+        if not mission_active:
             self.clock.advance(frametime)
-        self.sim_time = self.clock.sim_time
-        self.s_star_years = self.clock.s_star_years
 
         # Keep every Galactic Centre component in the same rotating frame.
-        signed_pattern_angle = -self.pattern_speed * self.sim_time
+        signed_pattern_angle = -self.pattern_speed * self.clock.sim_time
         self.galaxy_rotation_angle = math.fmod(signed_pattern_angle, 2.0 * math.pi)
         if self.galaxy_rotation_angle > 0.0:
             self.galaxy_rotation_angle -= 2.0 * math.pi
 
-        self.s_stars.set_clock_status(self.s_star_years, self.sim_speed, self.sim_paused)
-        self.s_stars.compute_positions(self.s_star_years, self.galaxy_rotation_angle)
+        self.s_stars.set_clock_status(self.clock.s_star_years, self.clock.speed, self.clock.paused)
+        self.s_stars.compute_positions(self.clock.s_star_years, self.galaxy_rotation_angle)
 
         if self._follow_selected_star:
             if self.s_stars.get_visibility(self.camera.absolute_distance) <= 0.02:
@@ -865,7 +926,7 @@ class MilkyWaySimulation(mglw.WindowConfig):
             cam_pos[2] * BLACK_HOLE_LOCAL_SCALE,
         )
 
-        self.s_stars.update(self.s_star_years, cam_pos, dt=frametime, recompute_orbits=False)
+        self.s_stars.update(self.clock.s_star_years, cam_pos, dt=frametime, recompute_orbits=False)
 
 
         # ----------------------------------------------------------
@@ -880,10 +941,10 @@ class MilkyWaySimulation(mglw.WindowConfig):
 
         fps = 1.0 / max(frametime, 0.0001)
 
-        sim_status = "PAUSED" if self.sim_paused else f"{self.sim_speed:.2f}x"
+        sim_status = "PAUSED" if self.clock.paused else f"{self.clock.speed:.2f}x"
         print(
             f"Stars: {self.bulge.num_stars + self.bar.num_stars + self.galactic_disk.num_stars} "
-            f"Sim: {self.sim_time:.1f}s [{sim_status}] "
+            f"Sim: {self.clock.sim_time:.1f}s [{sim_status}] "
             f"Bulge vis: {lod_state['bulge_visibility']:.2f} "
             f"Pattern Rot: {math.degrees(self.galaxy_rotation_angle):.1f}° "
             f"Dist: {self.camera.absolute_distance:.1f} "
@@ -943,6 +1004,25 @@ class MilkyWaySimulation(mglw.WindowConfig):
             self.program["u_proceduralStarWeight"].value = lod_state["near_weight"]
         if "u_bhScreenPos" in self.program:
             self.program["u_bhScreenPos"].value = bh_screen_pos
+
+        # Mission visual cues & gravitational lensing uniforms (safe defaults when inactive)
+        visual_state = self.mission_ctrl.get_visual_state()
+        if "u_lensingMissionWeight" in self.program:
+            self.program["u_lensingMissionWeight"].value = float(visual_state.get("u_lensingMissionWeight", 0.0))
+        if "u_diskIntensityScale" in self.program:
+            self.program["u_diskIntensityScale"].value = float(visual_state.get("u_diskIntensityScale", 1.0))
+        if "u_lensedSourceDir" in self.program:
+            self.program["u_lensedSourceDir"].value = tuple(visual_state.get("u_lensedSourceDir", (0.0, 0.0, -1.0)))
+        if "u_lensedSourceRadius" in self.program:
+            self.program["u_lensedSourceRadius"].value = float(visual_state.get("u_lensedSourceRadius", 0.022))
+        if "u_lensedSourceColor" in self.program:
+            self.program["u_lensedSourceColor"].value = tuple(visual_state.get("u_lensedSourceColor", (1.0, 0.92, 0.78)))
+        if "u_einsteinGuideWeight" in self.program:
+            self.program["u_einsteinGuideWeight"].value = float(visual_state.get("u_einsteinGuideWeight", 0.0))
+        if "u_horizonMissionWeight" in self.program:
+            self.program["u_horizonMissionWeight"].value = float(visual_state.get("u_horizonMissionWeight", 0.0))
+        if "u_horizonGuideWeight" in self.program:
+            self.program["u_horizonGuideWeight"].value = float(visual_state.get("u_horizonGuideWeight", 0.0))
 
         # Medium LOD Uniforms
         if "u_camDistance" in self.medium_program:
@@ -1211,6 +1291,8 @@ class MilkyWaySimulation(mglw.WindowConfig):
         vp = self.camera.get_projection_matrix(bh.aspect_ratio) * self.camera.get_view_matrix()
         inv_model = glm.rotate(glm.mat4(1.0), -self.galaxy_rotation_angle, glm.vec3(0.0, 1.0, 0.0))
 
+        visual_state = self.mission_ctrl.get_visual_state()
+
         if dust_weight > 0.001 or nebula_weight > 0.001:
             self.ism_fbo.use()
             self.ism.bind_textures(self.dust_program, base_unit=0)
@@ -1219,23 +1301,23 @@ class MilkyWaySimulation(mglw.WindowConfig):
             if "u_invVP" in self.dust_program:
                 self.dust_program["u_invVP"].write(glm.inverse(vp))
             if "u_dustWeight" in self.dust_program:
-                self.dust_program["u_dustWeight"].value = dust_weight
+                self.dust_program["u_dustWeight"].value = dust_weight * visual_state.get("u_dustWeightScale", 1.0)
             if "u_nebulaWeight" in self.dust_program:
-                self.dust_program["u_nebulaWeight"].value = nebula_weight
+                self.dust_program["u_nebulaWeight"].value = nebula_weight * visual_state.get("u_nebulaWeightScale", 1.0)
             if "u_unifiedISM" in self.dust_program:
                 self.dust_program["u_unifiedISM"].value = 1
             if "u_galaxyModel" in self.dust_program:
                 self.dust_program["u_galaxyModel"].write(inv_model)
 
-            # Dust tunable params
-            if "u_dustOpacity" in self.dust_program: self.dust_program["u_dustOpacity"].value = 1.2
-            if "u_dustWidth" in self.dust_program: self.dust_program["u_dustWidth"].value = 0.25
-            if "u_dustArmOffset" in self.dust_program: self.dust_program["u_dustArmOffset"].value = -0.12
-            if "u_dustNoiseScale" in self.dust_program: self.dust_program["u_dustNoiseScale"].value = 0.8
-            if "u_dustDensity" in self.dust_program: self.dust_program["u_dustDensity"].value = 2.5
-            if "u_dustHeightScale" in self.dust_program: self.dust_program["u_dustHeightScale"].value = 1.0
-            if "u_dustLaneWidth" in self.dust_program: self.dust_program["u_dustLaneWidth"].value = 0.06
-            if "u_dustDiffuseWidth" in self.dust_program: self.dust_program["u_dustDiffuseWidth"].value = 0.18
+            # Dust tunable params (allowing optional data-driven mission cues)
+            if "u_dustOpacity" in self.dust_program: self.dust_program["u_dustOpacity"].value = visual_state.get("u_dustOpacity", 1.2)
+            if "u_dustWidth" in self.dust_program: self.dust_program["u_dustWidth"].value = visual_state.get("u_dustWidth", 0.25)
+            if "u_dustArmOffset" in self.dust_program: self.dust_program["u_dustArmOffset"].value = visual_state.get("u_dustArmOffset", -0.12)
+            if "u_dustNoiseScale" in self.dust_program: self.dust_program["u_dustNoiseScale"].value = visual_state.get("u_dustNoiseScale", 0.8)
+            if "u_dustDensity" in self.dust_program: self.dust_program["u_dustDensity"].value = visual_state.get("u_dustDensity", 2.5)
+            if "u_dustHeightScale" in self.dust_program: self.dust_program["u_dustHeightScale"].value = visual_state.get("u_dustHeightScale", 1.0)
+            if "u_dustLaneWidth" in self.dust_program: self.dust_program["u_dustLaneWidth"].value = visual_state.get("u_dustLaneWidth", 0.06)
+            if "u_dustDiffuseWidth" in self.dust_program: self.dust_program["u_dustDiffuseWidth"].value = visual_state.get("u_dustDiffuseWidth", 0.18)
             if "u_camDist" in self.dust_program: self.dust_program["u_camDist"].value = dist
 
             self.dust_vao.render(mode=self.ctx.TRIANGLE_STRIP)
@@ -1362,7 +1444,7 @@ class MilkyWaySimulation(mglw.WindowConfig):
         self.post_program["u_scene"].value = 0
         self.post_program["u_bloomTight"].value = 1
         self.post_program["u_bloomBroad"].value = 2
-        self.post_program["u_exposure"].value = 1.05
+        self.post_program["u_exposure"].value = visual_state.get("u_exposure", 1.05)
         self.post_program["u_bloomTightIntensity"].value = 0.35
         self.post_program["u_bloomBroadIntensity"].value = 0.18
         self.post_program["u_dustProtection"].value = 0.88
@@ -1384,20 +1466,27 @@ class MilkyWaySimulation(mglw.WindowConfig):
         # ----------------------------------------------------------
         # PASS 4: Sagittarius A* S-Star Identification Overlay (Key Y)
         # ----------------------------------------------------------
-        self.s_stars.render_overlay(
-            self.camera,
-            bh.aspect_ratio,
-            self.wnd.size,
-        )
+        if not self.mission_menu.open and not self.mission_ctrl.active:
+            self.s_stars.render_overlay(
+                self.camera,
+                bh.aspect_ratio,
+                self.wnd.size,
+            )
         if self.mission_menu.open:
             self.s_stars.render_mission_menu(self.wnd.size, self.mission_definitions, self.mission_menu.selected)
-        if self.cinematic.active:
-            caption = self.cinematic.caption()
-            self.s_stars.render_cinematic_overlay(
-                self.wnd.size, caption.title, caption.body,
-                self.cinematic.elapsed, self.cinematic.duration,
-            )
-            self._export_cinematic_frame()
+        if self.mission_ctrl.active and self.mission_ctrl.mission is not None:
+            caption = self.mission_ctrl.get_current_caption()
+            if caption is not None:
+                title = caption.title
+                if self.mission_ctrl.mission.id == "horizon":
+                    r_sch = self.camera.absolute_distance * BLACK_HOLE_LOCAL_SCALE
+                    title = f"{title}   (r = {r_sch:.1f} Rs)"
+                self.s_stars.render_cinematic_overlay(
+                    self.wnd.size, title, caption.text,
+                    self.mission_ctrl.time, self.mission_ctrl.mission.duration,
+                )
+            if self.cinematic_recording:
+                self._export_cinematic_frame()
 
 
 if __name__ == "__main__":

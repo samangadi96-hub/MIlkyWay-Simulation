@@ -21,3 +21,19 @@ class SimulationClock:
 
     def reset(self) -> None:
         self.sim_time = self.s_star_years = 0.0
+
+    def save_state(self) -> dict:
+        """Return a snapshot of all simulation clock fields."""
+        return {
+            "sim_time": self.sim_time,
+            "s_star_years": self.s_star_years,
+            "speed": self.speed,
+            "paused": self.paused,
+        }
+
+    def restore_state(self, state: dict) -> None:
+        """Restore a snapshot produced by :meth:`save_state`."""
+        self.sim_time = float(state["sim_time"])
+        self.s_star_years = float(state["s_star_years"])
+        self.speed = float(state["speed"])
+        self.paused = bool(state["paused"])

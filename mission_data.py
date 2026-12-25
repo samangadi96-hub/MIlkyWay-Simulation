@@ -8,8 +8,8 @@ class MissionInfo:
 _RAW = (
  ("sgr_a",1,"JOURNEY INTO SAGITTARIUS A*","Black Hole","Cinematic approach to the Galactic Centre.",52,"Explorer","available"),
  ("s2",2,"RIDE WITH S2","Black Hole","Follow S2 around Sagittarius A*.",90,"Advanced","available"),
- ("lensing",3,"GRAVITATIONAL LENSING","Black Hole","Requires a dedicated scientific lensing mission sequence.",55,"Advanced","planned"),
- ("horizon",4,"EVENT HORIZON EXPLORER","Black Hole","Requires a dedicated horizon-distance mission sequence.",50,"Advanced","planned"),
+ ("lensing",3,"GRAVITATIONAL LENSING","Black Hole","Observe spacetime curvature, Einstein rings, and warped accretion light.",55,"Advanced","available"),
+ ("horizon",4,"EVENT HORIZON EXPLORER","Black Hole","Skim past the ISCO (3 Rs) and photon sphere (1.5 Rs).",50,"Advanced","available"),
  ("arms",5,"EXPLORE THE SPIRAL ARMS","Galactic","Requires a dedicated spiral-arm route and annotations.",65,"Explorer","planned"),
  ("overview",6,"GALACTIC OVERVIEW","Galactic","Requires a dedicated galactic-overview route.",60,"Explorer","planned"),
  ("plane",7,"BEYOND THE GALACTIC PLANE","Galactic","Requires a dedicated vertical flight route.",55,"Explorer","planned"),
